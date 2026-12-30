@@ -62,7 +62,7 @@ tfoot td:first-child{text-align:left}
 <div class="tablebox"><table><thead><tr id="head"></tr></thead><tbody id="rows"></tbody><tfoot id="tableFoot"></tfoot></table></div>
 <footer><span class="muted" id="count"></span><div><button class="secondary" id="prev">Anterior</button> <button class="secondary" id="next">Siguiente</button> <button id="csv">Exportar CSV</button></div></footer>
 </section>
-<p class="muted">Se muestran pilas EN PROCESO y CERRADAS. Cruce por nombre FAS / predio y número de pila. Desvío % = (Recibo m³ − Medición m³) / Medición m³ × 100. 0 % indica igualdad. El total esperado usa el desvío ponderado de las pilas CERRADAS con volúmenes completos de cada producto filtrado. El avance es Total ingresado / Total esperado × 100. Se usa la medición más reciente por combinación de predio y pila. Se comparan metros cúbicos sólidos (m³). Tons suma neto_ton de las entradas. Densidad = Tons / Recibo m³, solo para pilas CERRADAS.</p>
+<p class="muted">Se muestran pilas EN PROCESO y CERRADAS. Cruce por nombre FAS / predio y número de pila. Desvío % = (Recibo m³ − Medición m³) / Medición m³ × 100. 0 % indica igualdad. El total esperado usa el desvío ponderado de las pilas CERRADAS con volúmenes completos de cada producto filtrado. El avance es Total ingresado / Total esperado × 100. Se usa la medición más reciente por combinación de predio y pila. Se comparan metros cúbicos sólidos (m³). * GLOBULUS 7,20 sin m³ informado se estima desde MEst × 0,45 y participa en los cálculos. Tons suma neto_ton de las entradas. Densidad = Tons / Recibo m³, solo para pilas CERRADAS.</p>
 </main>
 <script>
 const $ = id => document.getElementById(id);
@@ -105,6 +105,14 @@ function readWorkbook(buf){
   }
   return {map,skipped};
 }
+// Factor autorizado para GLOBULUS 7,20. Solo se usa si falta m3.
+function measureVolume(r){
+  const m3=num(r.m3), mest=num(r.mest), producto=norm(r.producto_interno);
+  if(m3!==null) return {med:m3,estimado:false};
+  const globulus720=producto.includes("GLOBULUS") && /(?:^|[^0-9])7[.,]20?(?:[^0-9]|$)/.test(producto);
+  if(globulus720 && mest!==null && mest>0) return {med:mest*0.45,estimado:true};
+  return {med:null,estimado:false};
+}
 function readMeasures(json){
   const rows=Array.isArray(json)?json:json.registros;
   if(!Array.isArray(rows)) throw Error("Mediciones debe contener registros[].");
@@ -116,8 +124,11 @@ function readMeasures(json){
     const k=key(predio,p), old=map.get(k);
     if(old) repeated++;
     const date=String(r.fecha??""), id=num(r.id)??0;
-    if(!old || date>old.date || (date===old.date && id>old.id))
-      map.set(k,{predio,pila:p,med:num(r.m3),estado:norm(r.estado),date,id,mest:num(r.mest),producto:norm(r.producto_interno)});
+    if(!old || date>old.date || (date===old.date && id>old.id)){
+      const volumen=measureVolume(r);
+      map.set(k,{predio,pila:p,med:volumen.med,estimado:volumen.estimado,
+        estado:norm(r.estado),date,id,mest:num(r.mest),producto:norm(r.producto_interno)});
+    }
   }
   return {map,repeated,updated:json.actualizado || ""};
 }
@@ -127,7 +138,7 @@ function rebuild(){
   all=Array.from(keys,k=>{
     const r=recibo.map.get(k),m=medidas.map.get(k);
     return {predio:r?.predio??m.predio,pila:r?.pila??m.pila,rec:r?.rec??null,
-      med:m?.med??null,estado:m?.estado||"SIN MEDICIÓN",date:m?.date||"",
+      med:m?.med??null,estimado:m?.estimado??false,estado:m?.estado||"SIN MEDICIÓN",date:m?.date||"",
       producto:r?.productos?.size?[...r.productos].sort((a,b)=>a.localeCompare(b,"es")).join(" / "):(m?.producto||"—"),
       tons:r && !r.sinTon ? r.tons : null,
       productosRec:r?.productos ? [...r.productos] : [],
@@ -173,10 +184,11 @@ function makeGroups(rows){
   for(const x of rows){
     const producto=x.grupoProducto;
     if(!groups.has(producto)) groups.set(producto,{producto,
-      med:0,stock:0,rec:0,closedRec:0,closedMed:0,nMed:0,validMed:0,missing:0});
+      med:0,stock:0,rec:0,closedRec:0,closedMed:0,nMed:0,validMed:0,missing:0,estimated:0});
     const g=groups.get(producto);
     if(x.hasM && ["STOCK","EN PROCESO","CERRADA"].includes(x.estado)){
       g.nMed++;
+      if(x.estimado) g.estimated++;
       if(Number.isFinite(x.med) && x.med>=0){
         g.med+=x.med;g.validMed++;
         if(x.estado==="STOCK") g.stock+=x.med;
@@ -200,9 +212,9 @@ function makeGroups(rows){
   });
 }
 function totals(groups){
-  const t={med:0,stock:0,rec:0,expected:0,missing:0};
+  const t={med:0,stock:0,rec:0,expected:0,missing:0,estimated:0};
   for(const g of groups){
-    t.med+=g.med;t.stock+=g.stock;t.rec+=g.rec;t.missing+=g.missing;
+    t.med+=g.med;t.stock+=g.stock;t.rec+=g.rec;t.missing+=g.missing;t.estimated+=g.estimated;
     if(t.expected===null || g.expected===null) t.expected=null;
     else t.expected+=g.expected;
   }
@@ -230,6 +242,7 @@ function renderSummary(){
   };
   $("summaryRows").replaceChildren(...values.map(makeRow));
   $("summaryInfo").textContent="Volúmenes en m³. Cada producto usa el desvío ponderado de sus CERRADAS dentro del filtro. El esperado total suma los esperados por producto. El desvío total se pondera por monte medido. El filtro de estado se aplica a la tabla de pilas.";
+  if(t.estimated) $("summaryInfo").textContent+=" Incluye "+t.estimated+" mediciones estimadas de GLOBULUS 7,20 (MEst × 0,45).";
   if(t.missing) $("summaryInfo").textContent+=" Hay volúmenes faltantes en las fuentes; los totales disponibles son parciales.";
   if(t.expected===null) $("summaryInfo").textContent+=" Algún producto carece de CERRADAS comparables para estimar su volumen.";
   $("breakRows").replaceChildren(...groups.map(g=>{
@@ -291,7 +304,9 @@ function render(){
     for(const [,k] of columns){
       const td=document.createElement("td");
       td.textContent=displayValue(x,k);
+      if(k==="med" && x.estimado){td.textContent=fmt(x.med)+" *";td.title="Estimado desde MEst × 0,45";}
       if(k==="rec"&&x.sinVol)td.title=x.sinVol+" entradas sin volumen";
+      if(k==="pct" && x.estimado)td.title="Desvío calculado con medición estimada.";
       if(k==="densidad")td.title="Solo CERRADA. Tons / Recibo m³.";
       tr.append(td);
     }frag.append(tr);
@@ -313,7 +328,7 @@ $("prev").onclick=()=>{if(page>0){page--;render();}};
 $("next").onclick=()=>{if((page+1)*pageSize<filtered.length){page++;render();}};
 $("csv").onclick=()=>{
   const cell=v=>{let s=String(v??"");if(/^[=+@\-\t\r]/.test(s) && typeof v!=="number")s="'"+s;return '"'+s.replace(/"/g,'""')+'"';};
-  const csv="\uFEFF"+[columns.map(c=>cell(c[0])).join(";"),...filtered.map(x=>columns.map(([,k])=>cell(x[k]==null?"":displayValue(x,k))).join(";"))].join("\r\n");
+  const csv="\uFEFF"+[[...columns.map(c=>cell(c[0])),cell("Origen medición")].join(";"),...filtered.map(x=>[...columns.map(([,k])=>cell(x[k]==null?"":displayValue(x,k))),cell(x.med===null?"Sin dato":x.estimado?"Estimado MEst × 0,45":"Informado m³")].join(";"))].join("\r\n");
   const url=URL.createObjectURL(new Blob([csv],{type:"text/csv;charset=utf-8"}));
   const a=document.createElement("a");a.href=url;a.download="control_pilas.csv";a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
 };
