@@ -1,0 +1,11 @@
+{
+  "name": "avancecargas",
+  "compatibility_date": "2026-12-30",
+  "main": "./worker.js",
+  "keep_vars": true,
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "run_worker_first": ["/api/*"]
+  }
+}
