@@ -34,14 +34,14 @@ details{margin-top:12px;color:#555}summary{cursor:pointer;font-weight:600}.files
 .monteSummary{margin:12px 0;border:1px solid #ddd9d4;border-radius:10px;padding:10px}
 .monteSummary summary{font-size:15px;color:#873809}
 .monteSummary table{margin-top:10px}
-.matrix th{white-space:normal;min-width:125px;max-width:220px;cursor:default;position:static}
-.matrix th:first-child,.matrix td:first-child{position:sticky;left:0;text-align:left;min-width:190px;background:#f4f3f1;color:#1f1f1f}
-.matrix th:first-child{background:#292929;color:white}
-.matrix th:nth-child(2),.matrix td:nth-child(2){text-align:right}
+.matrix th,.matrix td{text-align:center;vertical-align:middle}
+.matrix th{white-space:normal;min-width:125px;max-width:240px;cursor:default;position:static}
+.matrix th:first-child,.matrix td:first-child{position:static;text-align:center;min-width:190px}
 .matrix td:last-child,.matrix th:last-child{font-weight:750;border-left:2px solid #e86f18}
 .matrix th:last-child{background:#c65312}
 .matrix tr.advance td{background:#c65312;color:white;font-weight:750}
 .matrix tr.deviation td{background:#fff0df;color:#873809;font-weight:750}
+.summary h2,.monteSummary summary,.summary #summaryInfo{text-align:center}
 
 tfoot td{background:#fff0df;color:#873809;font-weight:750;border-top:2px solid #e86f18}
 tfoot td:first-child{text-align:left}
@@ -213,11 +213,17 @@ function makeGroups(rows){
       if(x.sinVol) g.missing++;
     }
   }
-  return [...groups.values()].map(g=>{
-    const rate=g.closedMed>0?(g.closedRec-g.closedMed)/g.closedMed:null;
+  const products=[...groups.values()];
+  const closedRec=products.reduce((s,g)=>s+g.closedRec,0);
+  const closedMed=products.reduce((s,g)=>s+g.closedMed,0);
+  const monteRate=closedMed>0?(closedRec-closedMed)/closedMed:null;
+  return products.map(g=>{
+    const ownRate=g.closedMed>0?(g.closedRec-g.closedMed)/g.closedMed:null;
+    const fallback=ownRate===null && monteRate!==null && g.med>0;
+    const rate=ownRate ?? (fallback?monteRate:null);
     const expected=g.nMed===0?0:g.validMed===0?null:
       g.med===0?0:rate===null?null:g.med*(1+rate);
-    return {...g,rate,expected};
+    return {...g,rate,expected,fallback};
   });
 }
 function totals(groups){
@@ -241,12 +247,13 @@ function renderSummary(){
   }
   const names=[...montes.keys()].sort((a,b)=>a.localeCompare(b,"es"));
   const frag=document.createDocumentFragment();
-  let estimated=0,missing=0,noBase=0;
+  let estimated=0,missing=0,noBase=0,fallbacks=0;
   for(const name of names){
     const groups=makeGroups(montes.get(name)).sort((a,b)=>a.producto.localeCompare(b.producto,"es"));
     const total=totals(groups);
     estimated+=total.estimated;missing+=total.missing;
     noBase+=groups.filter(g=>g.expected===null).length;
+    fallbacks+=groups.filter(g=>g.fallback).length;
     const panel=document.createElement("details");panel.className="monteSummary";
     panel.open=!!p || name===names[0];
     const title=document.createElement("summary");title.textContent=name;panel.append(title);
@@ -269,7 +276,11 @@ function renderSummary(){
     const productTotals=groups.map(g=>totals([g]));
     for(const [label,format,cls] of metrics){
       const tr=document.createElement("tr");tr.className=cls;
-      for(const value of [label,...productTotals.map(format),format(total)]){
+      const values=productTotals.map((v,i)=>{
+        const mark=groups[i].fallback && (cls==="deviation" || label==="TOTAL MONTE MEDIDO ESPERADO" || cls==="advance");
+        return format(v)+(mark && format(v)!=="—"?" *":"");
+      });
+      for(const value of [label,...values,format(total)]){
         const td=document.createElement("td");td.textContent=value;tr.append(td);
       }
       body.append(tr);
@@ -277,7 +288,8 @@ function renderSummary(){
     table.append(body);box.append(table);panel.append(box);frag.append(panel);
   }
   $("summaryMatrices").replaceChildren(frag);
-  $("summaryInfo").textContent="Cada monte muestra una columna por producto y su total. El esperado se calcula con el desvío de las CERRADAS de cada producto dentro del monte. El desvío total se pondera por monte medido. El filtro de estado se aplica a la tabla de pilas.";
+  $("summaryInfo").textContent="TOTAL MONTE suma los volúmenes de los productos. Avance = ingresado total / esperado total × 100. El desvío total se pondera por monte medido. El filtro de estado se aplica a la tabla de pilas.";
+  if(fallbacks) $("summaryInfo").textContent+=" * Sin CERRADAS comparables del producto, se aplica el desvío ponderado de las CERRADAS del monte.";
   if(estimated) $("summaryInfo").textContent+=" Incluye "+estimated+" mediciones estimadas de GLOBULUS 7,20 (MEst × 0,45).";
   if(missing) $("summaryInfo").textContent+=" Hay volúmenes faltantes en las fuentes; los totales disponibles son parciales.";
   if(noBase) $("summaryInfo").textContent+=" Hay productos sin CERRADAS comparables para calcular el esperado.";
