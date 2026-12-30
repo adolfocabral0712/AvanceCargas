@@ -37,7 +37,7 @@ details{margin-top:12px;color:#555}summary{cursor:pointer;font-weight:600}.files
 <label>Estado de pila<select id="estado"><option value="">Todos</option><option>STOCK</option><option>EN PROCESO</option><option>CERRADA</option><option value="SIN MEDICIÓN">Sin medición</option></select></label>
 <label>Resultado<select id="resultado"><option value="">Todos</option><option value="OK">Dentro de tolerancia</option><option value="DIFERENCIA">Diferencia</option><option value="SIN RECIBO">Sin recibo</option><option value="SIN MEDICIÓN">Sin medición</option><option value="SIN VOLUMEN">Sin volumen</option></select></label>
 <label>Buscar pila<input id="buscar" placeholder="Número de pila"></label>
-<label>Tolerancia (m³)<input id="tol" type="number" min="0" step="0.01" value="1"></label>
+<label>Tolerancia (puntos %)<input id="tol" type="number" min="0" step="0.01" value="1"></label>
 <button id="reset" class="secondary">Quitar filtros</button>
 <button id="reload">Actualizar</button>
 </div>
@@ -53,7 +53,7 @@ details{margin-top:12px;color:#555}summary{cursor:pointer;font-weight:600}.files
 <div class="tablebox"><table><thead><tr id="head"></tr></thead><tbody id="rows"></tbody></table></div>
 <footer><span class="muted" id="count"></span><div><button class="secondary" id="prev">Anterior</button> <button class="secondary" id="next">Siguiente</button> <button id="csv">Exportar CSV</button></div></footer>
 </section>
-<p class="muted">Cruce por nombre FAS / predio y número de pila. Desvío = Recibo − Medición. Se usa la medición más reciente por combinación de predio y pila. Se comparan metros cúbicos sólidos (m³).</p>
+<p class="muted">Cruce por nombre FAS / predio y número de pila. Porcentaje = Recibo m³ / Medición m³ × 100. 100 % indica igualdad. La tolerancia se aplica alrededor de 100 %. Se usa la medición más reciente por combinación de predio y pila. Se comparan metros cúbicos sólidos (m³).</p>
 </main>
 <script>
 const $ = id => document.getElementById(id);
@@ -69,7 +69,8 @@ const num = v => {
   const n=Number(s);return Number.isFinite(n)?n:null;
 };
 const fmt = n => n == null ? "—" : n.toLocaleString("es-UY",{minimumFractionDigits:2,maximumFractionDigits:2});
-let recibo=null, medidas=null, actualizados={}, all=[], filtered=[], page=0, sortKey="predio", asc=true;
+const fmtPct = n => n == null ? "—" : fmt(n)+" %";
+let recibo=null, medidas=null, actualizados={}, all=[], filtered=[], page=0, sortKey="pila", asc=true;
 const pageSize=100;
 function readWorkbook(buf){
   if(!window.XLSX) throw Error("No se cargó el lector Excel en vendor.");
@@ -129,9 +130,11 @@ function rebuild(){
   apply();
 }
 function classify(x,tol){
-  const des=x.rec!==null && x.med!==null && !x.sinVol?x.rec-x.med:null;
-  let result=!x.hasR?"SIN RECIBO":!x.hasM?"SIN MEDICIÓN":des===null||x.sinVol>0?"SIN VOLUMEN":Math.abs(des)<=tol?"OK":"DIFERENCIA";
-  return {...x,des,result};
+  const pct=x.rec!==null && x.med!==null && x.med>0 && !x.sinVol
+    ? 100*x.rec/x.med : null;
+  const result=!x.hasR?"SIN RECIBO":!x.hasM?"SIN MEDICIÓN":
+    pct===null?"SIN VOLUMEN":Math.abs(pct-100)<=tol+1e-9?"OK":"DIFERENCIA";
+  return {...x,pct,result};
 }
 function apply(){
   const tol=Math.max(0,num($("tol").value)??1),p=$("predio").value,e=$("estado").value,
@@ -140,16 +143,21 @@ function apply(){
   filtered.sort((a,b)=>{
     const x=a[sortKey],y=b[sortKey];
     if(x==null)return y==null?0:1;if(y==null)return -1;
-    return (typeof x==="number"&&typeof y==="number"?x-y:String(x).localeCompare(String(y),"es",{numeric:true}))*(asc?1:-1);
+    const order=typeof x==="number"&&typeof y==="number"
+      ?x-y:String(x).localeCompare(String(y),"es",{numeric:true});
+    return order*(asc?1:-1) || a.predio.localeCompare(b.predio,"es") ||
+      a.pila.localeCompare(b.pila,"es",{numeric:true});
   });
   page=0;render();
 }
-const columns=[["Predio","predio"],["Pila","pila"],["Estado","estado"],["Viajes","viajes"],["Recibo m³","rec"],["Medición m³","med"],["Desvío m³","des"],["Resultado","result"],["Fecha medición","date"]];
+const columns=[["Predio","predio"],["Pila","pila"],["Estado","estado"],["Viajes","viajes"],["Recibo m³","rec"],["Medición m³","med"],["Recibo / Medición %","pct"],["Resultado","result"],["Fecha medición","date"]];
 function render(){
   const sum=k=>filtered.reduce((s,x)=>s+(x[k]??0),0);
-  const comparable=filtered.filter(x=>x.des!==null && !x.sinVol);
+  const comparable=filtered.filter(x=>x.pct!==null);
+  const recComparable=comparable.reduce((s,x)=>s+x.rec,0);
+  const medComparable=comparable.reduce((s,x)=>s+x.med,0);
   const cards=[["Pilas",filtered.length.toLocaleString("es-UY")],["Recibo m³",fmt(sum("rec"))],["Medición m³",fmt(sum("med"))],
-    ["Desvío comparable m³",fmt(comparable.reduce((s,x)=>s+x.des,0))],["Con diferencia",filtered.filter(x=>x.result==="DIFERENCIA").length]];
+    ["Recibo / Medición %",fmtPct(medComparable>0?100*recComparable/medComparable:null)],["Con diferencia",filtered.filter(x=>x.result==="DIFERENCIA").length]];
   $("cards").replaceChildren(...cards.map(([label,value])=>{
     const el=document.createElement("div");el.className="card";
     const l=document.createElement("span"),v=document.createElement("strong");l.textContent=label;v.textContent=value;el.append(l,v);return el;
@@ -162,7 +170,7 @@ function render(){
       const td=document.createElement("td");
       if(k==="result"){
         const b=document.createElement("span");b.className="badge "+(x.result==="OK"?"ok":x.result==="DIFERENCIA"?"diff":"missing");b.textContent=x.result;td.append(b);
-      }else td.textContent=["rec","med","des"].includes(k)?fmt(x[k]):x[k]??"—";
+      }else td.textContent=k==="pct"?fmtPct(x[k]):["rec","med"].includes(k)?fmt(x[k]):x[k]??"—";
       if(k==="rec"&&x.sinVol)td.title=x.sinVol+" entradas sin volumen";
       tr.append(td);
     }frag.append(tr);
@@ -182,7 +190,7 @@ $("prev").onclick=()=>{if(page>0){page--;render();}};
 $("next").onclick=()=>{if((page+1)*pageSize<filtered.length){page++;render();}};
 $("csv").onclick=()=>{
   const cell=v=>{let s=String(v??"");if(/^[=+@\-\t\r]/.test(s) && typeof v!=="number")s="'"+s;return '"'+s.replace(/"/g,'""')+'"';};
-  const csv="\uFEFF"+[columns.map(c=>cell(c[0])).join(";"),...filtered.map(x=>columns.map(([,k])=>cell(typeof x[k]==="number"&&["rec","med","des"].includes(k)?fmt(x[k]):x[k])).join(";"))].join("\r\n");
+  const csv="\uFEFF"+[columns.map(c=>cell(c[0])).join(";"),...filtered.map(x=>columns.map(([,k])=>cell(k==="pct"?fmtPct(x[k]):typeof x[k]==="number"&&["rec","med"].includes(k)?fmt(x[k]):x[k])).join(";"))].join("\r\n");
   const url=URL.createObjectURL(new Blob([csv],{type:"text/csv;charset=utf-8"}));
   const a=document.createElement("a");a.href=url;a.download="control_pilas.csv";a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
 };
