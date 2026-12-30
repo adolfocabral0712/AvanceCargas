@@ -31,6 +31,18 @@ details{margin-top:12px;color:#555}summary{cursor:pointer;font-weight:600}.files
 .summaryTable tr:nth-child(5) td{background:#c65312;color:white;font-weight:750}
 .summaryTable tr:nth-child(6) td{background:#fff0df;color:#873809;font-weight:750}
 .summary details{margin-top:14px}
+.monteSummary{margin:12px 0;border:1px solid #ddd9d4;border-radius:10px;padding:10px}
+.monteSummary summary{font-size:15px;color:#873809}
+.monteSummary table{margin-top:10px}
+.matrix th{white-space:normal;min-width:125px;max-width:220px;cursor:default;position:static}
+.matrix th:first-child,.matrix td:first-child{position:sticky;left:0;text-align:left;min-width:190px;background:#f4f3f1;color:#1f1f1f}
+.matrix th:first-child{background:#292929;color:white}
+.matrix th:nth-child(2),.matrix td:nth-child(2){text-align:right}
+.matrix td:last-child,.matrix th:last-child{font-weight:750;border-left:2px solid #e86f18}
+.matrix th:last-child{background:#c65312}
+.matrix tr.advance td{background:#c65312;color:white;font-weight:750}
+.matrix tr.deviation td{background:#fff0df;color:#873809;font-weight:750}
+
 tfoot td{background:#fff0df;color:#873809;font-weight:750;border-top:2px solid #e86f18}
 tfoot td:first-child{text-align:left}
 </style>
@@ -52,11 +64,8 @@ tfoot td:first-child{text-align:left}
 </section>
 <section class="panel summary">
 <h2>Resumen de carga del monte</h2>
-<div class="tablebox"><table class="summaryTable"><tbody id="summaryRows"></tbody></table></div>
+<div id="summaryMatrices"></div>
 <p class="muted" id="summaryInfo"></p>
-<details id="breakdown" open><summary>Detalle por producto</summary>
-<div class="tablebox"><table><thead><tr><th>Producto</th><th>Monte medido m³</th><th>Desvío ponderado</th><th>Esperado m³</th><th>Stock m³</th><th>Ingresado m³</th><th>Avance</th></tr></thead><tbody id="breakRows"></tbody></table></div>
-</details>
 </section>
 <section class="panel">
 <div class="tablebox"><table><thead><tr id="head"></tr></thead><tbody id="rows"></tbody><tfoot id="tableFoot"></tfoot></table></div>
@@ -224,32 +233,54 @@ function totals(groups){
 }
 function renderSummary(){
   const p=$("predio").value, prod=$("producto").value;
-  const groups=makeGroups(all.filter(x=>(!p||x.predio===p)&&(!prod||x.grupoProducto===prod)))
-    .sort((a,b)=>a.producto.localeCompare(b.producto,"es"));
-  const t=totals(groups);
-  const values=[
-    ["TOTAL MONTE MEDIDO",fmt(t.med)],
-    ["TOTAL MONTE MEDIDO ESPERADO",fmt(t.expected)],
-    ["STOCK",fmt(t.stock)],
-    ["TOTAL INGRESADO",fmt(t.rec)],
-    ["Avance de Carga",fmtPct(t.advance)],
-    ["Desvío Ponderado",fmtPct(t.rate)]
-  ];
-  const makeRow=values=>{
-    const tr=document.createElement("tr");
-    for(const v of values){const td=document.createElement("td");td.textContent=v;tr.append(td);}
-    return tr;
-  };
-  $("summaryRows").replaceChildren(...values.map(makeRow));
-  $("summaryInfo").textContent="Volúmenes en m³. Cada producto usa el desvío ponderado de sus CERRADAS dentro del filtro. El esperado total suma los esperados por producto. El desvío total se pondera por monte medido. El filtro de estado se aplica a la tabla de pilas.";
-  if(t.estimated) $("summaryInfo").textContent+=" Incluye "+t.estimated+" mediciones estimadas de GLOBULUS 7,20 (MEst × 0,45).";
-  if(t.missing) $("summaryInfo").textContent+=" Hay volúmenes faltantes en las fuentes; los totales disponibles son parciales.";
-  if(t.expected===null) $("summaryInfo").textContent+=" Algún producto carece de CERRADAS comparables para estimar su volumen.";
-  $("breakRows").replaceChildren(...groups.map(g=>{
-    const v=totals([g]);
-    return makeRow([g.producto,fmt(v.med),fmtPct(g.rate===null?null:100*g.rate),fmt(v.expected),fmt(v.stock),fmt(v.rec),fmtPct(v.advance)]);
-  }));
-  $("breakdown").hidden=groups.length<2;
+  const rows=all.filter(x=>(!p||x.predio===p)&&(!prod||x.grupoProducto===prod));
+  const montes=new Map();
+  for(const x of rows){
+    if(!montes.has(x.predio)) montes.set(x.predio,[]);
+    montes.get(x.predio).push(x);
+  }
+  const names=[...montes.keys()].sort((a,b)=>a.localeCompare(b,"es"));
+  const frag=document.createDocumentFragment();
+  let estimated=0,missing=0,noBase=0;
+  for(const name of names){
+    const groups=makeGroups(montes.get(name)).sort((a,b)=>a.producto.localeCompare(b.producto,"es"));
+    const total=totals(groups);
+    estimated+=total.estimated;missing+=total.missing;
+    noBase+=groups.filter(g=>g.expected===null).length;
+    const panel=document.createElement("details");panel.className="monteSummary";
+    panel.open=!!p || name===names[0];
+    const title=document.createElement("summary");title.textContent=name;panel.append(title);
+    const box=document.createElement("div");box.className="tablebox";
+    const table=document.createElement("table");table.className="matrix";
+    const head=document.createElement("thead"),hr=document.createElement("tr");
+    for(const label of ["Indicador",...groups.map(g=>g.producto),"TOTAL MONTE"]){
+      const th=document.createElement("th");th.textContent=label;hr.append(th);
+    }
+    head.append(hr);table.append(head);
+    const body=document.createElement("tbody");
+    const metrics=[
+      ["TOTAL MONTE MEDIDO",v=>fmt(v.med),""],
+      ["TOTAL MONTE MEDIDO ESPERADO",v=>fmt(v.expected),""],
+      ["STOCK",v=>fmt(v.stock),""],
+      ["TOTAL INGRESADO",v=>fmt(v.rec),""],
+      ["Avance de Carga",v=>fmtPct(v.advance),"advance"],
+      ["Desvío Ponderado",v=>fmtPct(v.rate),"deviation"]
+    ];
+    const productTotals=groups.map(g=>totals([g]));
+    for(const [label,format,cls] of metrics){
+      const tr=document.createElement("tr");tr.className=cls;
+      for(const value of [label,...productTotals.map(format),format(total)]){
+        const td=document.createElement("td");td.textContent=value;tr.append(td);
+      }
+      body.append(tr);
+    }
+    table.append(body);box.append(table);panel.append(box);frag.append(panel);
+  }
+  $("summaryMatrices").replaceChildren(frag);
+  $("summaryInfo").textContent="Cada monte muestra una columna por producto y su total. El esperado se calcula con el desvío de las CERRADAS de cada producto dentro del monte. El desvío total se pondera por monte medido. El filtro de estado se aplica a la tabla de pilas.";
+  if(estimated) $("summaryInfo").textContent+=" Incluye "+estimated+" mediciones estimadas de GLOBULUS 7,20 (MEst × 0,45).";
+  if(missing) $("summaryInfo").textContent+=" Hay volúmenes faltantes en las fuentes; los totales disponibles son parciales.";
+  if(noBase) $("summaryInfo").textContent+=" Hay productos sin CERRADAS comparables para calcular el esperado.";
 }
 function classify(x){
   const pct=x.rec!==null && x.med!==null && x.med>0 && !x.sinVol
