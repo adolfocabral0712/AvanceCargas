@@ -28,7 +28,8 @@ details{margin-top:12px;color:#555}summary{cursor:pointer;font-weight:600}.files
 .summary{margin:16px 0}.summary h2{font-size:19px;margin:0 0 12px}
 .summaryTable{max-width:620px}.summaryTable td{font-weight:650;padding:9px 12px}
 .summaryTable tr:nth-child(2) td{background:#fff0df;color:#873809}
-.summaryTable tr:last-child td{background:#c65312;color:white;font-weight:750}
+.summaryTable tr:nth-child(5) td{background:#c65312;color:white;font-weight:750}
+.summaryTable tr:nth-child(6) td{background:#fff0df;color:#873809;font-weight:750}
 .summary details{margin-top:14px}
 tfoot td{background:#fff0df;color:#873809;font-weight:750;border-top:2px solid #e86f18}
 tfoot td:first-child{text-align:left}
@@ -53,15 +54,15 @@ tfoot td:first-child{text-align:left}
 <h2>Resumen de carga del monte</h2>
 <div class="tablebox"><table class="summaryTable"><tbody id="summaryRows"></tbody></table></div>
 <p class="muted" id="summaryInfo"></p>
-<details id="breakdown"><summary>Detalle por predio y producto</summary>
-<div class="tablebox"><table><thead><tr><th>Predio</th><th>Producto</th><th>Monte medido m³</th><th>Esperado m³</th><th>Stock m³</th><th>Ingresado m³</th><th>Avance</th></tr></thead><tbody id="breakRows"></tbody></table></div>
+<details id="breakdown" open><summary>Detalle por producto</summary>
+<div class="tablebox"><table><thead><tr><th>Producto</th><th>Monte medido m³</th><th>Desvío ponderado</th><th>Esperado m³</th><th>Stock m³</th><th>Ingresado m³</th><th>Avance</th></tr></thead><tbody id="breakRows"></tbody></table></div>
 </details>
 </section>
 <section class="panel">
 <div class="tablebox"><table><thead><tr id="head"></tr></thead><tbody id="rows"></tbody><tfoot id="tableFoot"></tfoot></table></div>
 <footer><span class="muted" id="count"></span><div><button class="secondary" id="prev">Anterior</button> <button class="secondary" id="next">Siguiente</button> <button id="csv">Exportar CSV</button></div></footer>
 </section>
-<p class="muted">Se muestran pilas EN PROCESO y CERRADAS. Cruce por nombre FAS / predio y número de pila. Desvío % = (Recibo m³ − Medición m³) / Medición m³ × 100. 0 % indica igualdad. El total esperado usa el desvío ponderado de las pilas CERRADAS con volúmenes completos por predio y producto. El avance es Total ingresado / Total esperado × 100. Se usa la medición más reciente por combinación de predio y pila. Se comparan metros cúbicos sólidos (m³). Tons suma neto_ton de las entradas. Densidad = Tons / Recibo m³, solo para pilas CERRADAS.</p>
+<p class="muted">Se muestran pilas EN PROCESO y CERRADAS. Cruce por nombre FAS / predio y número de pila. Desvío % = (Recibo m³ − Medición m³) / Medición m³ × 100. 0 % indica igualdad. El total esperado usa el desvío ponderado de las pilas CERRADAS con volúmenes completos de cada producto filtrado. El avance es Total ingresado / Total esperado × 100. Se usa la medición más reciente por combinación de predio y pila. Se comparan metros cúbicos sólidos (m³). Tons suma neto_ton de las entradas. Densidad = Tons / Recibo m³, solo para pilas CERRADAS.</p>
 </main>
 <script>
 const $ = id => document.getElementById(id);
@@ -170,41 +171,32 @@ function updateProducts(){
 function makeGroups(rows){
   const groups=new Map();
   for(const x of rows){
-    const k=key(x.predio,x.grupoProducto);
-    if(!groups.has(k)) groups.set(k,{predio:x.predio,producto:x.grupoProducto,
+    const producto=x.grupoProducto;
+    if(!groups.has(producto)) groups.set(producto,{producto,
       med:0,stock:0,rec:0,closedRec:0,closedMed:0,nMed:0,validMed:0,missing:0});
-    const g=groups.get(k);
-    const inScope=x.hasM && ["STOCK","EN PROCESO","CERRADA"].includes(x.estado);
-    if(inScope){
+    const g=groups.get(producto);
+    if(x.hasM && ["STOCK","EN PROCESO","CERRADA"].includes(x.estado)){
       g.nMed++;
-      if(x.med!==null && x.med>=0){
+      if(Number.isFinite(x.med) && x.med>=0){
         g.med+=x.med;g.validMed++;
         if(x.estado==="STOCK") g.stock+=x.med;
       }else g.missing++;
-      if(x.estado==="CERRADA" && x.med>0 && x.rec!==null && !x.sinVol){
+      // Solo CERRADAS con un desvío numérico aportan a la media.
+      if(x.estado==="CERRADA" && Number.isFinite(x.med) && x.med>0 &&
+         Number.isFinite(x.rec) && !x.sinVol){
         g.closedRec+=x.rec;g.closedMed+=x.med;
       }
     }
-    // Incluye las entradas de Recibo aun cuando la pila carece de medición.
     if(x.hasR){
       g.rec+=x.rec??0;
       if(x.sinVol) g.missing++;
     }
   }
-  const byPredio=new Map(), overall={rec:0,med:0};
-  for(const g of groups.values()){
-    if(!byPredio.has(g.predio)) byPredio.set(g.predio,{rec:0,med:0});
-    const p=byPredio.get(g.predio);
-    p.rec+=g.closedRec;p.med+=g.closedMed;
-    overall.rec+=g.closedRec;overall.med+=g.closedMed;
-  }
-  const rateOf=(rec,med)=>med>0?(rec-med)/med:null;
   return [...groups.values()].map(g=>{
-    const p=byPredio.get(g.predio);
-    const rate=rateOf(g.closedRec,g.closedMed) ?? rateOf(p.rec,p.med) ?? rateOf(overall.rec,overall.med);
+    const rate=g.closedMed>0?(g.closedRec-g.closedMed)/g.closedMed:null;
     const expected=g.nMed===0?0:g.validMed===0?null:
       g.med===0?0:rate===null?null:g.med*(1+rate);
-    return {...g,expected};
+    return {...g,rate,expected};
   });
 }
 function totals(groups){
@@ -215,19 +207,21 @@ function totals(groups){
     else t.expected+=g.expected;
   }
   t.advance=t.expected>0?100*t.rec/t.expected:null;
+  t.rate=t.expected!==null && t.med>0 ?100*(t.expected-t.med)/t.med:null;
   return t;
 }
 function renderSummary(){
   const p=$("predio").value, prod=$("producto").value;
-  const groups=makeGroups(all).filter(g=>(!p||g.predio===p)&&(!prod||g.producto===prod))
-    .sort((a,b)=>a.predio.localeCompare(b.predio,"es")||a.producto.localeCompare(b.producto,"es"));
+  const groups=makeGroups(all.filter(x=>(!p||x.predio===p)&&(!prod||x.grupoProducto===prod)))
+    .sort((a,b)=>a.producto.localeCompare(b.producto,"es"));
   const t=totals(groups);
   const values=[
     ["TOTAL MONTE MEDIDO",fmt(t.med)],
     ["TOTAL MONTE MEDIDO ESPERADO",fmt(t.expected)],
     ["STOCK",fmt(t.stock)],
     ["TOTAL INGRESADO",fmt(t.rec)],
-    ["Avance de Carga",fmtPct(t.advance)]
+    ["Avance de Carga",fmtPct(t.advance)],
+    ["Desvío Ponderado",fmtPct(t.rate)]
   ];
   const makeRow=values=>{
     const tr=document.createElement("tr");
@@ -235,12 +229,12 @@ function renderSummary(){
     return tr;
   };
   $("summaryRows").replaceChildren(...values.map(makeRow));
-  $("summaryInfo").textContent="Volúmenes en m³. El esperado se ajusta por el desvío de CERRADAS del predio y producto. Sin base, se usa el desvío del predio y luego el global. El filtro de estado se aplica a la tabla de pilas.";
+  $("summaryInfo").textContent="Volúmenes en m³. Cada producto usa el desvío ponderado de sus CERRADAS dentro del filtro. El esperado total suma los esperados por producto. El desvío total se pondera por monte medido. El filtro de estado se aplica a la tabla de pilas.";
   if(t.missing) $("summaryInfo").textContent+=" Hay volúmenes faltantes en las fuentes; los totales disponibles son parciales.";
-  if(t.expected===null) $("summaryInfo").textContent+=" No hay base suficiente para estimar todos los grupos.";
+  if(t.expected===null) $("summaryInfo").textContent+=" Algún producto carece de CERRADAS comparables para estimar su volumen.";
   $("breakRows").replaceChildren(...groups.map(g=>{
     const v=totals([g]);
-    return makeRow([g.predio,g.producto,fmt(v.med),fmt(v.expected),fmt(v.stock),fmt(v.rec),fmtPct(v.advance)]);
+    return makeRow([g.producto,fmt(v.med),fmtPct(g.rate===null?null:100*g.rate),fmt(v.expected),fmt(v.stock),fmt(v.rec),fmtPct(v.advance)]);
   }));
   $("breakdown").hidden=groups.length<2;
 }
