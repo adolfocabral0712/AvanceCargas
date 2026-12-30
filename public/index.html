@@ -53,7 +53,7 @@ details{margin-top:12px;color:#555}summary{cursor:pointer;font-weight:600}.files
 <div class="tablebox"><table><thead><tr id="head"></tr></thead><tbody id="rows"></tbody></table></div>
 <footer><span class="muted" id="count"></span><div><button class="secondary" id="prev">Anterior</button> <button class="secondary" id="next">Siguiente</button> <button id="csv">Exportar CSV</button></div></footer>
 </section>
-<p class="muted">Cruce por nombre FAS / predio y número de pila. Porcentaje = Recibo m³ / Medición m³ × 100. 100 % indica igualdad. La tolerancia se aplica alrededor de 100 %. Se usa la medición más reciente por combinación de predio y pila. Se comparan metros cúbicos sólidos (m³).</p>
+<p class="muted">Cruce por nombre FAS / predio y número de pila. Desvío % = (Recibo m³ − Medición m³) / Medición m³ × 100. 0 % indica igualdad. La tolerancia se aplica alrededor de 0 %. Desvío Ponderado considera solo pilas CERRADAS con volúmenes completos dentro de los filtros activos. Se usa la medición más reciente por combinación de predio y pila. Se comparan metros cúbicos sólidos (m³). Tons suma neto_ton de las entradas. Densidad = Tons / Recibo m³, solo para pilas CERRADAS.</p>
 </main>
 <script>
 const $ = id => document.getElementById(id);
@@ -86,9 +86,11 @@ function readWorkbook(buf){
     const predio=norm(r.nombre_fas || r.origen), p=pile(r.pila_origen);
     if(!predio || !p || p==="---"){skipped++;continue;}
     const k=key(predio,p);
-    if(!map.has(k)) map.set(k,{predio,pila:p,rec:null,viajes:0,sinVol:0});
-    const a=map.get(k), v=num(r.metros_cubicos);
-    a.viajes++;
+    if(!map.has(k)) map.set(k,{predio,pila:p,rec:null,tons:null,sinTon:0,sinVol:0,productos:new Set()});
+    const a=map.get(k), v=num(r.metros_cubicos), t=num(r.neto_ton);
+    if(norm(r.nombre_prod)) a.productos.add(norm(r.nombre_prod));
+    if(t===null) a.sinTon++;
+    else a.tons=(a.tons??0)+t;
     if(v===null) a.sinVol++;
     else a.rec=(a.rec??0)+v;
   }
@@ -106,7 +108,7 @@ function readMeasures(json){
     if(old) repeated++;
     const date=String(r.fecha??""), id=num(r.id)??0;
     if(!old || date>old.date || (date===old.date && id>old.id))
-      map.set(k,{predio,pila:p,med:num(r.m3),estado:norm(r.estado),date,id,mest:num(r.mest)});
+      map.set(k,{predio,pila:p,med:num(r.m3),estado:norm(r.estado),date,id,mest:num(r.mest),producto:norm(r.producto_interno)});
   }
   return {map,repeated,updated:json.actualizado || ""};
 }
@@ -117,7 +119,9 @@ function rebuild(){
     const r=recibo.map.get(k),m=medidas.map.get(k);
     return {predio:r?.predio??m.predio,pila:r?.pila??m.pila,rec:r?.rec??null,
       med:m?.med??null,estado:m?.estado||"SIN MEDICIÓN",date:m?.date||"",
-      viajes:r?.viajes??0,sinVol:r?.sinVol??0,hasR:!!r,hasM:!!m};
+      producto:r?.productos?.size?[...r.productos].sort((a,b)=>a.localeCompare(b,"es")).join(" / "):(m?.producto||"—"),
+      tons:r && !r.sinTon ? r.tons : null,
+      sinVol:r?.sinVol??0,hasR:!!r,hasM:!!m};
   });
   const previous=$("predio").value;
   $("predio").replaceChildren(new Option("Todos",""));
@@ -131,10 +135,12 @@ function rebuild(){
 }
 function classify(x,tol){
   const pct=x.rec!==null && x.med!==null && x.med>0 && !x.sinVol
-    ? 100*x.rec/x.med : null;
+    ? 100*(x.rec-x.med)/x.med : null;
   const result=!x.hasR?"SIN RECIBO":!x.hasM?"SIN MEDICIÓN":
-    pct===null?"SIN VOLUMEN":Math.abs(pct-100)<=tol+1e-9?"OK":"DIFERENCIA";
-  return {...x,pct,result};
+    pct===null?"SIN VOLUMEN":Math.abs(pct)<=tol+1e-9?"OK":"DIFERENCIA";
+  const densidad=x.estado==="CERRADA" && x.tons!==null && x.rec!==null && x.rec>0 && !x.sinVol
+    ? x.tons/x.rec : null;
+  return {...x,pct,result,densidad};
 }
 function apply(){
   const tol=Math.max(0,num($("tol").value)??1),p=$("predio").value,e=$("estado").value,
@@ -150,14 +156,18 @@ function apply(){
   });
   page=0;render();
 }
-const columns=[["Predio","predio"],["Pila","pila"],["Estado","estado"],["Viajes","viajes"],["Recibo m³","rec"],["Medición m³","med"],["Recibo / Medición %","pct"],["Resultado","result"],["Fecha medición","date"]];
+const columns=[["Predio","predio"],["Pila","pila"],["Producto","producto"],["Estado","estado"],["Tons","tons"],
+  ["Recibo m³","rec"],["Medición m³","med"],["Densidad t/m³","densidad"],["Desvío %","pct"],["Fecha medición","date"]];
+const fmtDensity = n => n==null?"—":n.toLocaleString("es-UY",{minimumFractionDigits:3,maximumFractionDigits:3});
+const displayValue = (x,k) => k==="pct"?fmtPct(x[k]):k==="densidad"?fmtDensity(x[k]):
+  ["tons","rec","med"].includes(k)?fmt(x[k]):x[k]??"—";
 function render(){
   const sum=k=>filtered.reduce((s,x)=>s+(x[k]??0),0);
-  const comparable=filtered.filter(x=>x.pct!==null);
+  const comparable=filtered.filter(x=>x.estado==="CERRADA" && x.pct!==null);
   const recComparable=comparable.reduce((s,x)=>s+x.rec,0);
   const medComparable=comparable.reduce((s,x)=>s+x.med,0);
   const cards=[["Pilas",filtered.length.toLocaleString("es-UY")],["Recibo m³",fmt(sum("rec"))],["Medición m³",fmt(sum("med"))],
-    ["Recibo / Medición %",fmtPct(medComparable>0?100*recComparable/medComparable:null)],["Con diferencia",filtered.filter(x=>x.result==="DIFERENCIA").length]];
+    ["Desvío Ponderado",fmtPct(medComparable>0?100*(recComparable-medComparable)/medComparable:null)],["Con diferencia",filtered.filter(x=>x.result==="DIFERENCIA").length]];
   $("cards").replaceChildren(...cards.map(([label,value])=>{
     const el=document.createElement("div");el.className="card";
     const l=document.createElement("span"),v=document.createElement("strong");l.textContent=label;v.textContent=value;el.append(l,v);return el;
@@ -168,10 +178,9 @@ function render(){
     const tr=document.createElement("tr");
     for(const [,k] of columns){
       const td=document.createElement("td");
-      if(k==="result"){
-        const b=document.createElement("span");b.className="badge "+(x.result==="OK"?"ok":x.result==="DIFERENCIA"?"diff":"missing");b.textContent=x.result;td.append(b);
-      }else td.textContent=k==="pct"?fmtPct(x[k]):["rec","med"].includes(k)?fmt(x[k]):x[k]??"—";
+      td.textContent=displayValue(x,k);
       if(k==="rec"&&x.sinVol)td.title=x.sinVol+" entradas sin volumen";
+      if(k==="densidad")td.title="Solo CERRADA. Tons / Recibo m³.";
       tr.append(td);
     }frag.append(tr);
   }
@@ -190,7 +199,7 @@ $("prev").onclick=()=>{if(page>0){page--;render();}};
 $("next").onclick=()=>{if((page+1)*pageSize<filtered.length){page++;render();}};
 $("csv").onclick=()=>{
   const cell=v=>{let s=String(v??"");if(/^[=+@\-\t\r]/.test(s) && typeof v!=="number")s="'"+s;return '"'+s.replace(/"/g,'""')+'"';};
-  const csv="\uFEFF"+[columns.map(c=>cell(c[0])).join(";"),...filtered.map(x=>columns.map(([,k])=>cell(k==="pct"?fmtPct(x[k]):typeof x[k]==="number"&&["rec","med"].includes(k)?fmt(x[k]):x[k])).join(";"))].join("\r\n");
+  const csv="\uFEFF"+[columns.map(c=>cell(c[0])).join(";"),...filtered.map(x=>columns.map(([,k])=>cell(x[k]==null?"":displayValue(x,k))).join(";"))].join("\r\n");
   const url=URL.createObjectURL(new Blob([csv],{type:"text/csv;charset=utf-8"}));
   const a=document.createElement("a");a.href=url;a.download="control_pilas.csv";a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
 };
