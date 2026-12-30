@@ -3,7 +3,227 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<title>FAS · Control de pilas</title><!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
 <title>FAS · Control de pilas</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f3f1;color:#1f1f1f;font:14px system-ui,Arial,sans-serif}
+header{background:#1f1f1f;color:white;padding:24px max(20px,4vw);border-bottom:5px solid #e86f18}
+header h1{font-size:26px;margin:4px 0}header small{color:#ffb86b;letter-spacing:2px;font-weight:700}
+main{max-width:1550px;margin:auto;padding:20px max(14px,3vw)}
+.panel,.card{background:white;border:1px solid #ddd9d4;border-radius:14px;padding:16px;box-shadow:0 2px 7px #00000008}
+.controls{display:flex;flex-wrap:wrap;gap:12px;align-items:end}.controls label{display:grid;gap:5px;color:#555;font-size:12px;font-weight:650;flex:1;min-width:145px}
+select,input,button{font:inherit;border:1px solid #d2cec8;border-radius:8px;padding:10px;background:white;color:#222;min-width:0}
+button{cursor:pointer;background:#c65312;color:white;border:0;font-weight:650}button:disabled{opacity:.6;cursor:wait}
+button.secondary{background:#ece8e3;color:#333}
+#info,.muted{color:#666;font-size:12px}#info{margin:12px 0;overflow-wrap:anywhere}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(155px,1fr));gap:12px;margin:16px 0}
+.card{text-align:center;border-top:4px solid #e86f18}.card span{display:block;color:#666;font-size:12px}.card strong{display:block;font-size:clamp(20px,2.4vw,32px);margin-top:5px}
+.warn{background:#fff3df;border:1px solid #ffcf8f;padding:10px;border-radius:8px;margin:12px 0;color:#704006}
+.tablebox{overflow:auto}table{border-collapse:collapse;width:100%;white-space:nowrap;font-variant-numeric:tabular-nums}
+th,td{padding:10px 12px;text-align:right;border-bottom:1px solid #e7e4df}th{background:#292929;color:white;font-size:12px;cursor:pointer;position:sticky;top:0}
+th:first-child,td:first-child,th:nth-child(2),td:nth-child(2){text-align:left}
+tbody tr:nth-child(even){background:#faf9f7}.badge{display:inline-block;border-radius:20px;padding:4px 9px;font-size:11px;font-weight:700}
+.ok{background:#d9f2df;color:#185b2b}.diff{background:#ffe1dd;color:#94271b}.missing{background:#fff0cc;color:#785000}
+footer{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:12px;flex-wrap:wrap}
+details{margin-top:12px;color:#555}summary{cursor:pointer;font-weight:600}.files{display:flex;gap:12px;flex-wrap:wrap;margin-top:10px}
+</style>
+<script src="vendor/xlsx.full.min.js" defer></script>
+</head>
+<body>
+<header><small>FORESTAL ATLÁNTICO SUR</small><h1>Control de pilas</h1>Recibo y mediciones por predio</header>
+<main>
+<section class="panel">
+<div class="controls">
+<label>Predio<select id="predio"><option value="">Todos</option></select></label>
+<label>Estado de pila<select id="estado"><option value="">En proceso y cerradas</option><option>EN PROCESO</option><option>CERRADA</option></select></label>
+<button id="reset" class="secondary">Quitar filtros</button>
+<button id="reload">Actualizar</button>
+</div>
+<div id="info" role="status">Cargando fuentes…</div>
+<details><summary>Cargar archivos locales para probar</summary>
+<div class="files"><label>Recibo XLSB <input type="file" id="localR" accept=".xlsb,.xlsx"></label>
+<label>Mediciones JSON <input type="file" id="localM" accept=".json"></label></div>
+<p class="muted">Los archivos se leen en este navegador. Para volver a Dropbox, pulsa Actualizar.</p></details>
+</section>
+<div id="notice" class="warn" hidden></div>
+<section class="cards" id="cards"></section>
+<section class="panel">
+<div class="tablebox"><table><thead><tr id="head"></tr></thead><tbody id="rows"></tbody></table></div>
+<footer><span class="muted" id="count"></span><div><button class="secondary" id="prev">Anterior</button> <button class="secondary" id="next">Siguiente</button> <button id="csv">Exportar CSV</button></div></footer>
+</section>
+<p class="muted">Se muestran pilas EN PROCESO y CERRADAS. Cruce por nombre FAS / predio y número de pila. Desvío % = (Recibo m³ − Medición m³) / Medición m³ × 100. 0 % indica igualdad. Desvío Ponderado considera solo pilas CERRADAS con volúmenes completos dentro de los filtros activos. Se usa la medición más reciente por combinación de predio y pila. Se comparan metros cúbicos sólidos (m³). Tons suma neto_ton de las entradas. Densidad = Tons / Recibo m³, solo para pilas CERRADAS.</p>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const norm = v => String(v ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g,"").trim().toUpperCase().replace(/\s+/g," ");
+const pile = v => norm(v).replace(/^(\d+)\.0+$/, "$1");
+const key = (a,b) => JSON.stringify([norm(a).replace(/[^A-Z0-9]/g,""),pile(b)]);
+const num = v => {
+  if(v == null || String(v).trim()==="" || String(v).trim()==="---") return null;
+  if(typeof v==="number") return Number.isFinite(v)?v:null;
+  let s=String(v).trim().replace(/\s/g,"");
+  if(s.includes(",") && s.includes(".")) s=s.lastIndexOf(",")>s.lastIndexOf(".")?s.replace(/\./g,"").replace(",","."):s.replace(/,/g,"");
+  else s=s.replace(",",".");
+  const n=Number(s);return Number.isFinite(n)?n:null;
+};
+const fmt = n => n == null ? "—" : n.toLocaleString("es-UY",{minimumFractionDigits:2,maximumFractionDigits:2});
+const fmtPct = n => n == null ? "—" : fmt(n)+" %";
+let recibo=null, medidas=null, actualizados={}, all=[], filtered=[], page=0, sortKey="pila", asc=true;
+const pageSize=100;
+function readWorkbook(buf){
+  if(!window.XLSX) throw Error("No se cargó el lector Excel en vendor.");
+  const wb=XLSX.read(buf,{type:"array"});
+  const name=wb.SheetNames.find(x=>norm(x)==="RECIBO");
+  if(!name) throw Error("El Excel no contiene la hoja RECIBO.");
+  const rows=XLSX.utils.sheet_to_json(wb.Sheets[name],{defval:null,raw:true});
+  if(!rows.length || !("pila_origen" in rows[0]) || !("metros_cubicos" in rows[0]) || !("nombre_fas" in rows[0]))
+    throw Error("Faltan columnas nombre_fas, pila_origen o metros_cubicos en RECIBO.");
+  const map=new Map();let skipped=0;
+  for(const r of rows){
+    if(norm(r.tipo_remito)!=="ENTRADA") continue;
+    const predio=norm(r.nombre_fas || r.origen), p=pile(r.pila_origen);
+    if(!predio || !p || p==="---"){skipped++;continue;}
+    const k=key(predio,p);
+    if(!map.has(k)) map.set(k,{predio,pila:p,rec:null,tons:null,sinTon:0,sinVol:0,productos:new Set()});
+    const a=map.get(k), v=num(r.metros_cubicos), t=num(r.neto_ton);
+    if(norm(r.nombre_prod)) a.productos.add(norm(r.nombre_prod));
+    if(t===null) a.sinTon++;
+    else a.tons=(a.tons??0)+t;
+    if(v===null) a.sinVol++;
+    else a.rec=(a.rec??0)+v;
+  }
+  return {map,skipped};
+}
+function readMeasures(json){
+  const rows=Array.isArray(json)?json:json.registros;
+  if(!Array.isArray(rows)) throw Error("Mediciones debe contener registros[].");
+  if(rows.length && !("predio" in rows[0] && "pila" in rows[0])) throw Error("Faltan predio y pila en Mediciones.");
+  const map=new Map();let repeated=0;
+  for(const r of rows){
+    const predio=norm(r.predio), p=pile(r.pila);
+    if(!predio || !p || p==="---") continue;
+    const k=key(predio,p), old=map.get(k);
+    if(old) repeated++;
+    const date=String(r.fecha??""), id=num(r.id)??0;
+    if(!old || date>old.date || (date===old.date && id>old.id))
+      map.set(k,{predio,pila:p,med:num(r.m3),estado:norm(r.estado),date,id,mest:num(r.mest),producto:norm(r.producto_interno)});
+  }
+  return {map,repeated,updated:json.actualizado || ""};
+}
+function rebuild(){
+  if(!recibo || !medidas)return;
+  const keys=new Set([...recibo.map.keys(),...medidas.map.keys()]);
+  all=Array.from(keys,k=>{
+    const r=recibo.map.get(k),m=medidas.map.get(k);
+    return {predio:r?.predio??m.predio,pila:r?.pila??m.pila,rec:r?.rec??null,
+      med:m?.med??null,estado:m?.estado||"SIN MEDICIÓN",date:m?.date||"",
+      producto:r?.productos?.size?[...r.productos].sort((a,b)=>a.localeCompare(b,"es")).join(" / "):(m?.producto||"—"),
+      tons:r && !r.sinTon ? r.tons : null,
+      sinVol:r?.sinVol??0,hasR:!!r,hasM:!!m};
+  });
+  const previous=$("predio").value;
+  $("predio").replaceChildren(new Option("Todos",""));
+  for(const p of [...new Set(all.filter(x=>["EN PROCESO","CERRADA"].includes(x.estado)).map(x=>x.predio))].sort((a,b)=>a.localeCompare(b,"es"))) $("predio").add(new Option(p,p));
+  $("predio").value=[...$("predio").options].some(o=>o.value===previous)?previous:"";
+  $("notice").hidden=false;
+  $("notice").textContent="Mediciones repetidas por predio/pila: "+medidas.repeated+
+    ". Se conserva la más reciente. Entradas sin pila o predio: "+recibo.skipped+
+    ". Los valores vacíos de volumen se muestran como faltantes.";
+  apply();
+}
+function classify(x){
+  const pct=x.rec!==null && x.med!==null && x.med>0 && !x.sinVol
+    ? 100*(x.rec-x.med)/x.med : null;
+  const densidad=x.estado==="CERRADA" && x.tons!==null && x.rec!==null && x.rec>0 && !x.sinVol
+    ? x.tons/x.rec : null;
+  return {...x,pct,densidad};
+}
+function apply(){
+  const p=$("predio").value,e=$("estado").value;
+  filtered=all.filter(x=>["EN PROCESO","CERRADA"].includes(x.estado))
+    .map(classify).filter(x=>(!p||x.predio===p)&&(!e||x.estado===e));
+  filtered.sort((a,b)=>{
+    const x=a[sortKey],y=b[sortKey];
+    if(x==null)return y==null?0:1;if(y==null)return -1;
+    const order=typeof x==="number"&&typeof y==="number"
+      ?x-y:String(x).localeCompare(String(y),"es",{numeric:true});
+    return order*(asc?1:-1) || a.predio.localeCompare(b.predio,"es") ||
+      a.pila.localeCompare(b.pila,"es",{numeric:true});
+  });
+  page=0;render();
+}
+const columns=[["Predio","predio"],["Pila","pila"],["Producto","producto"],["Estado","estado"],["Tons","tons"],
+  ["Recibo m³","rec"],["Medición m³","med"],["Densidad t/m³","densidad"],["Desvío %","pct"]];
+const fmtDensity = n => n==null?"—":n.toLocaleString("es-UY",{minimumFractionDigits:3,maximumFractionDigits:3});
+const displayValue = (x,k) => k==="pct"?fmtPct(x[k]):k==="densidad"?fmtDensity(x[k]):
+  ["tons","rec","med"].includes(k)?fmt(x[k]):x[k]??"—";
+function render(){
+  const sum=k=>filtered.reduce((s,x)=>s+(x[k]??0),0);
+  const comparable=filtered.filter(x=>x.estado==="CERRADA" && x.pct!==null);
+  const recComparable=comparable.reduce((s,x)=>s+x.rec,0);
+  const medComparable=comparable.reduce((s,x)=>s+x.med,0);
+  const cards=[["Recibo m³",fmt(sum("rec"))],["Medición m³",fmt(sum("med"))],
+    ["Desvío Ponderado",fmtPct(medComparable>0?100*(recComparable-medComparable)/medComparable:null)]];
+  $("cards").replaceChildren(...cards.map(([label,value])=>{
+    const el=document.createElement("div");el.className="card";
+    const l=document.createElement("span"),v=document.createElement("strong");l.textContent=label;v.textContent=value;el.append(l,v);return el;
+  }));
+  $("rows").replaceChildren();
+  const frag=document.createDocumentFragment();
+  for(const x of filtered.slice(page*pageSize,(page+1)*pageSize)){
+    const tr=document.createElement("tr");
+    for(const [,k] of columns){
+      const td=document.createElement("td");
+      td.textContent=displayValue(x,k);
+      if(k==="rec"&&x.sinVol)td.title=x.sinVol+" entradas sin volumen";
+      if(k==="densidad")td.title="Solo CERRADA. Tons / Recibo m³.";
+      tr.append(td);
+    }frag.append(tr);
+  }
+  $("rows").append(frag);
+  $("count").textContent=filtered.length ? `Mostrando ${page*pageSize+1}–${Math.min((page+1)*pageSize,filtered.length)} de ${filtered.length}` : "Sin resultados";
+  $("prev").disabled=page===0;$("next").disabled=(page+1)*pageSize>=filtered.length;
+}
+for(const [label,k] of columns){
+  const th=document.createElement("th");th.textContent=label;th.tabIndex=0;
+  const run=()=>{asc=sortKey===k?!asc:true;sortKey=k;apply();};
+  th.onclick=run;th.onkeydown=e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();run();}};$("head").append(th);
+}
+for(const id of ["predio","estado"]) $(id).addEventListener("input",apply);
+$("reset").onclick=()=>{for(const id of ["predio","estado"]) $(id).value="";apply();};
+$("prev").onclick=()=>{if(page>0){page--;render();}};
+$("next").onclick=()=>{if((page+1)*pageSize<filtered.length){page++;render();}};
+$("csv").onclick=()=>{
+  const cell=v=>{let s=String(v??"");if(/^[=+@\-\t\r]/.test(s) && typeof v!=="number")s="'"+s;return '"'+s.replace(/"/g,'""')+'"';};
+  const csv="\uFEFF"+[columns.map(c=>cell(c[0])).join(";"),...filtered.map(x=>columns.map(([,k])=>cell(x[k]==null?"":displayValue(x,k))).join(";"))].join("\r\n");
+  const url=URL.createObjectURL(new Blob([csv],{type:"text/csv;charset=utf-8"}));
+  const a=document.createElement("a");a.href=url;a.download="control_pilas.csv";a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+};
+async function get(url){const r=await fetch(url,{cache:"no-store"});if(!r.ok)throw Error(url+" · HTTP "+r.status);return r;}
+async function load(){
+  $("reload").disabled=true;$("info").textContent="Consultando Recibo y Mediciones…";
+  try{
+    const [r,m]=await Promise.all([get("/api/recibo"),get("/api/mediciones")]);
+    const [buf,json]=await Promise.all([r.arrayBuffer(),m.json()]);
+    const nr=readWorkbook(buf),nm=readMeasures(json);
+    recibo=nr;medidas=nm;rebuild();
+    $("info").textContent="Actualizado en este navegador: "+new Date().toLocaleString("es-UY",{timeZone:"America/Montevideo"})+
+      (nm.updated?" · Mediciones: "+nm.updated:"");
+  }catch(e){$("info").textContent="Error: "+e.message+(all.length?" · Se mantienen los datos anteriores.":" · Revisa las variables de Cloudflare o carga archivos locales.");}
+  finally{$("reload").disabled=false;}
+}
+$("reload").onclick=load;
+$("localR").onchange=async e=>{try{if(!e.target.files[0])return;recibo=readWorkbook(await e.target.files[0].arrayBuffer());rebuild();$("info").textContent="Recibo local cargado.";}catch(err){$("info").textContent=err.message;}};
+$("localM").onchange=async e=>{try{if(!e.target.files[0])return;medidas=readMeasures(JSON.parse(await e.target.files[0].text()));rebuild();$("info").textContent="Mediciones locales cargadas.";}catch(err){$("info").textContent=err.message;}};
+window.addEventListener("load",load);
+</script>
+</body>
+</html>
+
 <style>
 *{box-sizing:border-box}body{margin:0;background:#f4f3f1;color:#1f1f1f;font:14px system-ui,Arial,sans-serif}
 header{background:#1f1f1f;color:white;padding:24px max(20px,4vw);border-bottom:5px solid #e86f18}
