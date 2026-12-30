@@ -30,6 +30,8 @@ details{margin-top:12px;color:#555}summary{cursor:pointer;font-weight:600}.files
 .summaryTable tr:nth-child(2) td{background:#fff0df;color:#873809}
 .summaryTable tr:last-child td{background:#c65312;color:white;font-weight:750}
 .summary details{margin-top:14px}
+tfoot td{background:#fff0df;color:#873809;font-weight:750;border-top:2px solid #e86f18}
+tfoot td:first-child{text-align:left}
 </style>
 <script src="vendor/xlsx.full.min.js" defer></script>
 </head>
@@ -56,7 +58,7 @@ details{margin-top:12px;color:#555}summary{cursor:pointer;font-weight:600}.files
 </details>
 </section>
 <section class="panel">
-<div class="tablebox"><table><thead><tr id="head"></tr></thead><tbody id="rows"></tbody></table></div>
+<div class="tablebox"><table><thead><tr id="head"></tr></thead><tbody id="rows"></tbody><tfoot id="tableFoot"></tfoot></table></div>
 <footer><span class="muted" id="count"></span><div><button class="secondary" id="prev">Anterior</button> <button class="secondary" id="next">Siguiente</button> <button id="csv">Exportar CSV</button></div></footer>
 </section>
 <p class="muted">Se muestran pilas EN PROCESO y CERRADAS. Cruce por nombre FAS / predio y número de pila. Desvío % = (Recibo m³ − Medición m³) / Medición m³ × 100. 0 % indica igualdad. El total esperado usa el desvío ponderado de las pilas CERRADAS con volúmenes completos por predio y producto. El avance es Total ingresado / Total esperado × 100. Se usa la medición más reciente por combinación de predio y pila. Se comparan metros cúbicos sólidos (m³). Tons suma neto_ton de las entradas. Densidad = Tons / Recibo m³, solo para pilas CERRADAS.</p>
@@ -269,6 +271,24 @@ const columns=[["Predio","predio"],["Pila","pila"],["Producto","producto"],["Est
 const fmtDensity = n => n==null?"—":n.toLocaleString("es-UY",{minimumFractionDigits:3,maximumFractionDigits:3});
 const displayValue = (x,k) => k==="pct"?fmtPct(x[k]):k==="densidad"?fmtDensity(x[k]):
   ["tons","rec","med"].includes(k)?fmt(x[k]):x[k]??"—";
+function weightedClosedDeviation(rows){
+  let weighted=0, volume=0;
+  for(const x of rows){
+    if(x.estado!=="CERRADA" || !Number.isFinite(x.pct) || !Number.isFinite(x.med) || x.med<=0) continue;
+    weighted+=x.pct*x.med;
+    volume+=x.med;
+  }
+  return volume>0?weighted/volume:null;
+}
+function renderTableFoot(){
+  const tr=document.createElement("tr");
+  const label=document.createElement("td"),value=document.createElement("td");
+  label.colSpan=columns.length-1;
+  label.textContent="Desvío ponderado · CERRADAS";
+  value.textContent=fmtPct(weightedClosedDeviation(filtered));
+  tr.append(label,value);
+  $("tableFoot").replaceChildren(tr);
+}
 function render(){
   $("rows").replaceChildren();
   const frag=document.createDocumentFragment();
@@ -283,6 +303,7 @@ function render(){
     }frag.append(tr);
   }
   $("rows").append(frag);
+  renderTableFoot();
   $("count").textContent=filtered.length ? `Mostrando ${page*pageSize+1}–${Math.min((page+1)*pageSize,filtered.length)} de ${filtered.length}` : "Sin resultados";
   $("prev").disabled=page===0;$("next").disabled=(page+1)*pageSize>=filtered.length;
 }
@@ -319,4 +340,4 @@ $("reload").onclick=load;
 window.addEventListener("load",load);
 </script>
 </body>
-</html> 
+</html>
